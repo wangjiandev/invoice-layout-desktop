@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   KeyboardSensor,
@@ -14,23 +14,33 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { calculateStatistics } from '../shared/finance';
-import type {
-  GeneratedPdfArtifact,
-  ImportPdfResult,
-  RegisteredPdfDescriptor,
+import {
+  getInvoiceCategoryLabel,
+  type GeneratedPdfArtifact,
+  type ImportPdfResult,
+  type InvoiceItem,
+  type RegisteredPdfDescriptor,
 } from '../shared/types';
 import { PdfPreviewModal } from './components/PdfPreviewModal';
+import { ReimbursementHistory } from './components/ReimbursementHistory';
 import { SettingsPanel } from './components/SettingsPanel';
 import { SortableInvoiceRow } from './components/SortableInvoiceRow';
 import { analyzePdfDocument } from './services/pdf-engine';
 import { generatePdfsInWorker } from './services/pdf-generation-client';
 import { getSourcePdfBytes } from './services/pdf-source-cache';
+import { reimbursementErrorMessage } from './services/reimbursement-errors';
 import { getGenerationBlockers, summarizeStatuses, useInvoiceStore } from './store/useInvoiceStore';
 
 interface PreviewState {
   generationId: string;
   revision: number;
   artifacts: GeneratedPdfArtifact[];
+}
+
+function reimbursementKey(items: InvoiceItem[]): string {
+  return JSON.stringify(
+    items.map(({ id, category, amount, layoutMode }) => [id, category, amount, layoutMode]),
+  );
 }
 
 async function runWithConcurrency<T>(
@@ -54,6 +64,12 @@ export default function App() {
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [history, setHistory] = useState<{ initialId?: string } | null>(null);
+  const [savedReimbursement, setSavedReimbursement] = useState<{ key: string; id: string } | null>(
+    null,
+  );
+  const [isSavingReimbursement, setIsSavingReimbursement] = useState(false);
+  const reimbursementRequest = useRef<{ key: string; id: string } | null>(null);
   const items = useInvoiceStore((state) => state.items);
   const notice = useInvoiceStore((state) => state.notice);
   const revision = useInvoiceStore((state) => state.revision);
@@ -62,12 +78,15 @@ export default function App() {
   const applyAnalysis = useInvoiceStore((state) => state.applyAnalysis);
   const moveItem = useInvoiceStore((state) => state.moveItem);
   const hydrateSettings = useInvoiceStore((state) => state.hydrateSettings);
+  const hydrateCustomCategories = useInvoiceStore((state) => state.hydrateCustomCategories);
   const setGenerating = useInvoiceStore((state) => state.setGenerating);
   const setNotice = useInvoiceStore((state) => state.setNotice);
   const statistics = useMemo(() => calculateStatistics(items), [items]);
   const blockers = useMemo(() => getGenerationBlockers(items), [items]);
   const statusCounts = useMemo(() => summarizeStatuses(items), [items]);
   const hasFreshPreview = preview?.revision === revision;
+  const currentReimbursementKey = useMemo(() => reimbursementKey(items), [items]);
+  const hasSavedReimbursement = savedReimbursement?.key === currentReimbursementKey;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -75,7 +94,8 @@ export default function App() {
 
   useEffect(() => {
     void hydrateSettings();
-  }, [hydrateSettings]);
+    void hydrateCustomCategories();
+  }, [hydrateSettings, hydrateCustomCategories]);
 
   useEffect(() => {
     if (!notice) return;
@@ -196,6 +216,45 @@ export default function App() {
     }
   };
 
+  const saveReimbursement = async () => {
+    if (isSavingReimbursement) return;
+    const { items } = useInvoiceStore.getState();
+    const key = reimbursementKey(items);
+    if (savedReimbursement?.key === key) {
+      setHistory({ initialId: savedReimbursement.id });
+      return;
+    }
+    const [blocker] = getGenerationBlockers(items);
+    if (blocker) {
+      setNotice(blocker);
+      return;
+    }
+
+    const previousRequest = reimbursementRequest.current;
+    const id = previousRequest?.key === key ? previousRequest.id : crypto.randomUUID();
+    reimbursementRequest.current = { key, id };
+    setIsSavingReimbursement(true);
+    try {
+      await window.invoiceApp.saveReimbursement({
+        id,
+        items: items.map(({ fileName, pageIndex, pageCount, category, amount, layoutMode }) => ({
+          fileName,
+          pageIndex,
+          pageCount,
+          categoryLabel: getInvoiceCategoryLabel(category),
+          amount: amount ?? '',
+          layoutMode,
+        })),
+      });
+      setSavedReimbursement({ key, id });
+      setHistory({ initialId: id });
+    } catch (error) {
+      setNotice(reimbursementErrorMessage(error, '保存报销记录失败，请重试'));
+    } finally {
+      setIsSavingReimbursement(false);
+    }
+  };
+
   return (
     <main className="app-shell">
       <section className="workspace">
@@ -276,7 +335,7 @@ export default function App() {
         <footer className="privacy-footer">
           <span>🔒</span>
           <p>
-            <strong>隐私优先</strong> 文件、路径和识别文本不会上传或持久化。
+            <strong>隐私优先</strong> 票据在本机处理，报销明细在手动保存时写入本地数据库。
           </p>
         </footer>
       </section>
@@ -286,9 +345,21 @@ export default function App() {
         blockers={blockers}
         statusCounts={statusCounts}
         isGenerating={isGenerating}
+        isSavingReimbursement={isSavingReimbursement}
         hasFreshPreview={Boolean(hasFreshPreview)}
+        hasSavedReimbursement={hasSavedReimbursement}
         onGenerate={() => void generatePreview()}
+        onSaveReimbursement={() => void saveReimbursement()}
+        onOpenReimbursements={() => setHistory({})}
       />
+
+      {history && (
+        <ReimbursementHistory
+          key={history.initialId ?? 'history'}
+          initialId={history.initialId}
+          onClose={() => setHistory(null)}
+        />
+      )}
 
       {previewOpen && preview && (
         <PdfPreviewModal

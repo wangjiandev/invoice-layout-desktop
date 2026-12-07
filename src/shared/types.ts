@@ -8,9 +8,12 @@ export const invoiceCategories = [
   'other',
 ] as const;
 
-export type InvoiceCategory = (typeof invoiceCategories)[number];
+export type BuiltInInvoiceCategory = (typeof invoiceCategories)[number];
+export const customCategoryPrefix = 'custom:';
+export type CustomInvoiceCategory = `${typeof customCategoryPrefix}${string}`;
+export type InvoiceCategory = BuiltInInvoiceCategory | CustomInvoiceCategory;
 
-export const categoryLabels: Record<InvoiceCategory, string> = {
+export const categoryLabels: Record<BuiltInInvoiceCategory, string> = {
   unclassified: '未分类',
   ai_subscription: 'AI 订阅',
   lodging: '住宿',
@@ -19,6 +22,16 @@ export const categoryLabels: Record<InvoiceCategory, string> = {
   rail: '火车票',
   other: '其他',
 };
+
+export function isCustomInvoiceCategory(category: string): category is CustomInvoiceCategory {
+  return category.startsWith(customCategoryPrefix);
+}
+
+export function getInvoiceCategoryLabel(category: InvoiceCategory): string {
+  return isCustomInvoiceCategory(category)
+    ? category.slice(customCategoryPrefix.length)
+    : categoryLabels[category];
+}
 
 export type LayoutMode = 'standard_2up' | 'rail_8up';
 export type InvoiceStatus = 'pending' | 'analyzing' | 'ready' | 'review_required' | 'error';
@@ -59,7 +72,7 @@ export interface InvoiceDocument {
   contentHash: string;
   fileName: string;
   sizeBytes: number;
-  categoryHint: InvoiceCategory | null;
+  categoryHint: BuiltInInvoiceCategory | null;
   pageCount: number | null;
 }
 
@@ -99,7 +112,7 @@ export interface AnalyzedInvoicePage {
   pageCount: number;
   widthPt: number;
   heightPt: number;
-  category: InvoiceCategory;
+  category: BuiltInInvoiceCategory;
   amount: string | null;
   layoutMode: LayoutMode;
   status: InvoiceStatus;
@@ -137,6 +150,37 @@ export interface InvoiceStatistics {
   valuedCount: number;
   totalAmount: string;
   byCategory: CategoryStatistic[];
+}
+
+export const reimbursementStatuses = ['pending', 'processing', 'completed'] as const;
+export type ReimbursementStatus = (typeof reimbursementStatuses)[number];
+
+export const reimbursementStatusLabels: Record<ReimbursementStatus, string> = {
+  pending: '待报销',
+  processing: '报销中',
+  completed: '已完成',
+};
+
+export interface ReimbursementItem {
+  fileName: string;
+  pageIndex: number;
+  pageCount: number;
+  categoryLabel: string;
+  amount: string;
+  layoutMode: LayoutMode;
+}
+
+export interface ReimbursementInput {
+  id: string;
+  items: ReimbursementItem[];
+}
+
+export interface ReimbursementSummary {
+  id: string;
+  createdAt: string;
+  status: ReimbursementStatus;
+  itemCount: number;
+  totalAmount: string;
 }
 
 export interface GeneratedPdfInput {
@@ -180,6 +224,12 @@ export interface DesktopApi {
   releaseRegisteredPdf: (fileId: string) => Promise<void>;
   getLayoutSettings: () => Promise<LayoutSettings>;
   saveLayoutSettings: (settings: LayoutSettings) => Promise<LayoutSettings>;
+  getCustomCategories: () => Promise<CustomInvoiceCategory[]>;
+  addCustomCategory: (name: string) => Promise<CustomInvoiceCategory>;
+  saveReimbursement: (input: ReimbursementInput) => Promise<void>;
+  listReimbursements: () => Promise<ReimbursementSummary[]>;
+  getReimbursementItems: (id: string) => Promise<ReimbursementItem[]>;
+  updateReimbursementStatus: (id: string, status: ReimbursementStatus) => Promise<void>;
   prepareGeneratedPdfs: (artifacts: GeneratedPdfInput[]) => Promise<GenerationSession>;
   saveGeneratedPdfs: (generationId: string) => Promise<SaveGeneratedResult>;
   printGeneratedPdf: (generationId: string, kind: ArtifactKind) => Promise<PrintGeneratedResult>;

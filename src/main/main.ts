@@ -4,16 +4,24 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GeneratedArtifactRegistry } from './artifact-service';
 import { PdfFileRegistry } from './file-service';
+import { ReimbursementStore } from './reimbursement-store';
 import {
   artifactKindSchema,
+  customCategoryNameSchema,
   fileIdSchema,
   generatedPdfInputsSchema,
   generationIdSchema,
   layoutSettingsSchema,
   pdfPathsSchema,
+  reimbursementIdSchema,
+  reimbursementInputSchema,
+  reimbursementStatusSchema,
 } from '../shared/schemas';
 import {
+  customCategoryPrefix,
   defaultLayoutSettings,
+  getInvoiceCategoryLabel,
+  type CustomInvoiceCategory,
   type LayoutSettings,
   type PrintGeneratedResult,
   type SaveGeneratedResult,
@@ -24,26 +32,39 @@ declare const MAIN_WINDOW_VITE_NAME: string;
 
 interface SettingsStore {
   layout: LayoutSettings;
+  customCategories: CustomInvoiceCategory[];
+}
+
+interface MainWindowSession {
+  window: BrowserWindow;
+  fileRegistry: PdfFileRegistry;
 }
 
 const settingsStore = new Store<SettingsStore>({
   name: 'preferences',
-  defaults: { layout: defaultLayoutSettings },
+  defaults: { layout: defaultLayoutSettings, customCategories: [] },
 });
-const fileRegistry = new PdfFileRegistry();
 let artifactRegistry: GeneratedArtifactRegistry;
-let mainWindow: BrowserWindow | null = null;
+let mainWindow: MainWindowSession | null = null;
+let reimbursementStore: ReimbursementStore | undefined;
 
-function assertTrustedSender(event: IpcMainInvokeEvent): void {
-  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
+function getReimbursementStore(): ReimbursementStore {
+  return (reimbursementStore ??= new ReimbursementStore(
+    path.join(app.getPath('userData'), 'reimbursements.sqlite'),
+  ));
+}
+
+function getTrustedMainWindow(event: IpcMainInvokeEvent): MainWindowSession {
+  if (!mainWindow || event.sender.id !== mainWindow.window.webContents.id) {
     throw new Error('拒绝来自未知窗口的请求');
   }
+  return mainWindow;
 }
 
 function registerIpcHandlers(): void {
   ipcMain.handle('dialog:pick-pdfs', async (event) => {
-    assertTrustedSender(event);
-    const result = await dialog.showOpenDialog(mainWindow!, {
+    const { window, fileRegistry } = getTrustedMainWindow(event);
+    const result = await dialog.showOpenDialog(window, {
       title: '选择 PDF 票据',
       properties: ['openFile', 'multiSelections'],
       filters: [{ name: 'PDF 文件', extensions: ['pdf'] }],
@@ -55,43 +76,89 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('files:register-dropped-pdfs', async (event, paths: unknown) => {
-    assertTrustedSender(event);
+    const { fileRegistry } = getTrustedMainWindow(event);
     return fileRegistry.registerPaths(pdfPathsSchema.parse(paths));
   });
 
   ipcMain.handle('files:read-registered-pdf', async (event, fileId: unknown) => {
-    assertTrustedSender(event);
+    const { fileRegistry } = getTrustedMainWindow(event);
     return fileRegistry.read(fileIdSchema.parse(fileId));
   });
 
   ipcMain.handle('files:release-registered-pdf', (event, fileId: unknown) => {
-    assertTrustedSender(event);
+    const { fileRegistry } = getTrustedMainWindow(event);
     fileRegistry.release(fileIdSchema.parse(fileId));
   });
 
   ipcMain.handle('settings:get-layout', (event) => {
-    assertTrustedSender(event);
+    getTrustedMainWindow(event);
     return layoutSettingsSchema.parse(settingsStore.get('layout'));
   });
 
   ipcMain.handle('settings:save-layout', (event, settings: unknown) => {
-    assertTrustedSender(event);
+    getTrustedMainWindow(event);
     const validatedSettings = layoutSettingsSchema.parse(settings);
     settingsStore.set('layout', validatedSettings);
     return validatedSettings;
   });
 
+  ipcMain.handle('settings:get-custom-categories', (event) => {
+    getTrustedMainWindow(event);
+    return settingsStore.get('customCategories');
+  });
+
+  ipcMain.handle('settings:add-custom-category', (event, value: unknown): CustomInvoiceCategory => {
+    getTrustedMainWindow(event);
+    const name = customCategoryNameSchema.parse(value);
+    const categories = settingsStore.get('customCategories');
+    const existing = categories.find(
+      (category) => getInvoiceCategoryLabel(category).toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) return existing;
+
+    const category: CustomInvoiceCategory = `${customCategoryPrefix}${name}`;
+    settingsStore.set('customCategories', [...categories, category]);
+    return category;
+  });
+
+  ipcMain.handle('reimbursements:save', (event, input: unknown) => {
+    getTrustedMainWindow(event);
+    const record = reimbursementInputSchema.parse(input);
+    getReimbursementStore().save(record);
+  });
+
+  ipcMain.handle('reimbursements:list', (event) => {
+    getTrustedMainWindow(event);
+    return getReimbursementStore().list();
+  });
+
+  ipcMain.handle('reimbursements:get-items', (event, value: unknown) => {
+    getTrustedMainWindow(event);
+    const id = reimbursementIdSchema.parse(value);
+    return getReimbursementStore().getItems(id);
+  });
+
+  ipcMain.handle(
+    'reimbursements:update-status',
+    (event, idValue: unknown, statusValue: unknown) => {
+      getTrustedMainWindow(event);
+      const id = reimbursementIdSchema.parse(idValue);
+      const status = reimbursementStatusSchema.parse(statusValue);
+      getReimbursementStore().updateStatus(id, status);
+    },
+  );
+
   ipcMain.handle('artifacts:prepare', async (event, inputs: unknown) => {
-    assertTrustedSender(event);
+    getTrustedMainWindow(event);
     return artifactRegistry.prepare(generatedPdfInputsSchema.parse(inputs));
   });
 
   ipcMain.handle(
     'artifacts:save',
     async (event, generationIdValue: unknown): Promise<SaveGeneratedResult> => {
-      assertTrustedSender(event);
+      const { window } = getTrustedMainWindow(event);
       const generationId = generationIdSchema.parse(generationIdValue);
-      const result = await dialog.showOpenDialog(mainWindow!, {
+      const result = await dialog.showOpenDialog(window, {
         title: '选择 PDF 保存目录',
         properties: ['openDirectory', 'createDirectory'],
       });
@@ -101,7 +168,7 @@ function registerIpcHandlers(): void {
 
       const outputDirectory = result.filePaths[0];
       if (await artifactRegistry.hasOutputCollision(generationId, outputDirectory)) {
-        const confirmation = await dialog.showMessageBox(mainWindow!, {
+        const confirmation = await dialog.showMessageBox(window, {
           type: 'warning',
           title: '文件已存在',
           message: '保存目录中已有同名 PDF，是否覆盖？',
@@ -123,7 +190,7 @@ function registerIpcHandlers(): void {
       generationIdValue: unknown,
       kindValue: unknown,
     ): Promise<PrintGeneratedResult> => {
-      assertTrustedSender(event);
+      getTrustedMainWindow(event);
       const generationId = generationIdSchema.parse(generationIdValue);
       const kind = artifactKindSchema.parse(kindValue);
       const artifact = artifactRegistry.getArtifact(generationId, kind);
@@ -174,7 +241,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'artifacts:open',
     async (event, generationIdValue: unknown, kindValue: unknown) => {
-      assertTrustedSender(event);
+      getTrustedMainWindow(event);
       const artifact = artifactRegistry.getArtifact(
         generationIdSchema.parse(generationIdValue),
         artifactKindSchema.parse(kindValue),
@@ -184,12 +251,12 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('artifacts:discard', async (event, generationIdValue: unknown) => {
-    assertTrustedSender(event);
+    getTrustedMainWindow(event);
     await artifactRegistry.discard(generationIdSchema.parse(generationIdValue));
   });
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(): MainWindowSession {
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -207,10 +274,11 @@ function createWindow(): BrowserWindow {
     },
   });
 
+  const session = { window, fileRegistry: new PdfFileRegistry() };
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow === session) mainWindow = null;
   });
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
@@ -218,7 +286,7 @@ function createWindow(): BrowserWindow {
   } else {
     void window.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
   }
-  return window;
+  return session;
 }
 
 void app.whenReady().then(async () => {
@@ -230,7 +298,7 @@ void app.whenReady().then(async () => {
   registerIpcHandlers();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow();
+    if (!mainWindow) mainWindow = createWindow();
   });
 });
 
@@ -239,9 +307,11 @@ function randomSessionDirectory(): string {
 }
 
 app.on('before-quit', () => {
-  fileRegistry.clear();
+  mainWindow?.fileRegistry.clear();
   if (artifactRegistry) artifactRegistry.clearSync();
 });
+
+app.on('will-quit', () => reimbursementStore?.close());
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

@@ -1,12 +1,15 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   ArtifactKind,
+  CustomInvoiceCategory,
   DesktopApi,
   GeneratedPdfInput,
   GenerationSession,
   ImportPdfResult,
   LayoutSettings,
   PrintGeneratedResult,
+  ReimbursementItem,
+  ReimbursementSummary,
   SaveGeneratedResult,
 } from '../shared/types';
 
@@ -26,6 +29,17 @@ const desktopApi: DesktopApi = {
   getLayoutSettings: () => ipcRenderer.invoke('settings:get-layout') as Promise<LayoutSettings>,
   saveLayoutSettings: (settings) =>
     ipcRenderer.invoke('settings:save-layout', settings) as Promise<LayoutSettings>,
+  getCustomCategories: () =>
+    ipcRenderer.invoke('settings:get-custom-categories') as Promise<CustomInvoiceCategory[]>,
+  addCustomCategory: (name) =>
+    ipcRenderer.invoke('settings:add-custom-category', name) as Promise<CustomInvoiceCategory>,
+  saveReimbursement: (input) => ipcRenderer.invoke('reimbursements:save', input) as Promise<void>,
+  listReimbursements: () =>
+    ipcRenderer.invoke('reimbursements:list') as Promise<ReimbursementSummary[]>,
+  getReimbursementItems: (id) =>
+    ipcRenderer.invoke('reimbursements:get-items', id) as Promise<ReimbursementItem[]>,
+  updateReimbursementStatus: (id, status) =>
+    ipcRenderer.invoke('reimbursements:update-status', id, status) as Promise<void>,
   prepareGeneratedPdfs: (artifacts: GeneratedPdfInput[]) =>
     ipcRenderer.invoke('artifacts:prepare', artifacts) as Promise<GenerationSession>,
   saveGeneratedPdfs: (generationId) =>

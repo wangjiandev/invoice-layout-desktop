@@ -1,7 +1,7 @@
 import Decimal from 'decimal.js';
 import {
-  categoryLabels,
   invoiceCategories,
+  type InvoiceCategory,
   type InvoiceItem,
   type InvoiceStatistics,
 } from './types';
@@ -25,21 +25,26 @@ export function normalizeMoney(value: string): string | null {
 }
 
 export function calculateStatistics(items: InvoiceItem[]): InvoiceStatistics {
-  const byCategory = invoiceCategories.map((category) => {
-    const categoryItems = items.filter((item) => item.category === category);
-    const amount = categoryItems.reduce((sum, item) => {
-      const parsed = parseMoney(item.amount);
-      return parsed ? sum.plus(parsed) : sum;
-    }, new Decimal(0));
+  const categories = new Map<InvoiceCategory, { count: number; amount: Decimal }>(
+    invoiceCategories.map((category) => [category, { count: 0, amount: new Decimal(0) }]),
+  );
+  let valuedCount = 0;
+  for (const item of items) {
+    const subtotal = categories.get(item.category) ?? { count: 0, amount: new Decimal(0) };
+    subtotal.count += 1;
+    const amount = parseMoney(item.amount);
+    if (amount !== null) {
+      subtotal.amount = subtotal.amount.plus(amount);
+      valuedCount += 1;
+    }
+    categories.set(item.category, subtotal);
+  }
 
-    return {
-      category,
-      count: categoryItems.length,
-      amount: amount.toFixed(2),
-      label: categoryLabels[category],
-    };
-  });
-
+  const byCategory = Array.from(categories, ([category, { count, amount }]) => ({
+    category,
+    count,
+    amount: amount.toFixed(2),
+  }));
   const totalAmount = byCategory.reduce(
     (sum, statistic) => sum.plus(statistic.amount),
     new Decimal(0),
@@ -47,8 +52,8 @@ export function calculateStatistics(items: InvoiceItem[]): InvoiceStatistics {
 
   return {
     totalCount: items.length,
-    valuedCount: items.filter((item) => parseMoney(item.amount) !== null).length,
+    valuedCount,
     totalAmount: totalAmount.toFixed(2),
-    byCategory: byCategory.map(({ label: _label, ...statistic }) => statistic),
+    byCategory,
   };
 }

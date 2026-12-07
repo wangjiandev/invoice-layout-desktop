@@ -4,6 +4,7 @@ import {
   defaultLayoutSettings,
   defaultLayoutTransform,
   type AnalysisResult,
+  type CustomInvoiceCategory,
   type InvoiceCategory,
   type InvoiceDocument,
   type InvoiceItem,
@@ -17,6 +18,7 @@ interface InvoiceStore {
   documents: InvoiceDocument[];
   items: InvoiceItem[];
   settings: LayoutSettings;
+  customCategories: CustomInvoiceCategory[];
   notice: string | null;
   revision: number;
   isGenerating: boolean;
@@ -29,6 +31,7 @@ interface InvoiceStore {
   removeItem: (id: string) => string | null;
   moveItem: (activeId: string, overId: string) => void;
   updateCategory: (id: string, category: InvoiceCategory) => void;
+  addCustomCategory: (id: string, name: string) => Promise<void>;
   updateAmount: (id: string, amount: string | null) => void;
   updateLayoutMode: (id: string, layoutMode: LayoutMode) => void;
   updateTransform: (id: string, patch: Partial<LayoutTransform>) => void;
@@ -36,6 +39,7 @@ interface InvoiceStore {
   confirmItem: (id: string) => boolean;
   updateSettings: (patch: Partial<LayoutSettings>) => void;
   hydrateSettings: () => Promise<void>;
+  hydrateCustomCategories: () => Promise<void>;
   setGenerating: (value: boolean) => void;
   setNotice: (notice: string | null) => void;
 }
@@ -110,6 +114,7 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
   documents: [],
   items: [],
   settings: defaultLayoutSettings,
+  customCategories: [],
   notice: null,
   revision: 0,
   isGenerating: false,
@@ -216,6 +221,13 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
       revision: state.revision + 1,
     })),
 
+  addCustomCategory: async (id, name) => {
+    const category = await window.invoiceApp.addCustomCategory(name);
+    set((state) => ({ customCategories: [...new Set([...state.customCategories, category])] }));
+    const item = get().items.find((candidate) => candidate.id === id);
+    if (item && item.category !== category) get().updateCategory(id, category);
+  },
+
   updateAmount: (id, amount) =>
     set((state) => ({
       items: state.items.map((item) =>
@@ -298,6 +310,17 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
       set({ settings: await window.invoiceApp.getLayoutSettings() });
     } catch {
       set({ notice: '未能读取本地设置，已使用默认值' });
+    }
+  },
+
+  hydrateCustomCategories: async () => {
+    try {
+      const categories = await window.invoiceApp.getCustomCategories();
+      set((state) => ({
+        customCategories: [...new Set([...categories, ...state.customCategories])],
+      }));
+    } catch {
+      set({ notice: '未能读取本地自定义分类' });
     }
   },
 

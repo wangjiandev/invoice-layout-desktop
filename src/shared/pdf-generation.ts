@@ -3,7 +3,7 @@ import Decimal from 'decimal.js';
 import { PDFDocument, PDFPage, PDFFont, degrees, rgb, type PDFEmbeddedPage } from 'pdf-lib';
 import { calculateStatistics } from './finance';
 import {
-  categoryLabels,
+  getInvoiceCategoryLabel,
   type GeneratedPdfInput,
   type InvoiceItem,
   type LayoutMode,
@@ -81,86 +81,88 @@ function drawSummaryPages(
   generatedAt: string,
 ): void {
   const statistics = calculateStatistics(items);
-  const pageGroups: InvoiceItem[][] = [];
-  pageGroups.push(items.slice(0, 20));
-  for (let index = 20; index < items.length; index += 28) {
-    pageGroups.push(items.slice(index, index + 28));
-  }
+  const left = 42;
+  const right = A4_WIDTH_PT - left;
+  const minRowY = 38;
+  let pageNumber = 0;
 
-  pageGroups.forEach((group, groupIndex) => {
+  const addPage = (title: string) => {
     const page = document.addPage([A4_WIDTH_PT, A4_HEIGHT_PT]);
-    const left = 42;
-    let y = A4_HEIGHT_PT - 68;
-    page.drawText(groupIndex === 0 ? '报销票据汇总' : '报销明细（续）', {
+    pageNumber += 1;
+    const titleY = A4_HEIGHT_PT - 68;
+    page.drawText(title, {
       x: left,
-      y,
+      y: titleY,
       size: 22,
       font,
       color: rgb(0.1, 0.13, 0.11),
     });
-    y -= 25;
     page.drawText(`生成时间：${generatedAt.replace('T', ' ').slice(0, 16)}`, {
       x: left,
-      y,
+      y: titleY - 25,
       size: 9,
       font,
       color: rgb(0.42, 0.45, 0.4),
     });
-    y -= 30;
+    return { page, y: titleY - 55 };
+  };
+  let { page, y } = addPage('报销票据汇总');
+  const nextPage = (title: string) => {
+    drawFooter(page, font, '汇总', pageNumber);
+    ({ page, y } = addPage(title));
+  };
 
-    if (groupIndex === 0) {
-      page.drawRectangle({
-        x: left,
-        y: y - 54,
-        width: A4_WIDTH_PT - left * 2,
-        height: 54,
-        color: rgb(0.94, 0.96, 0.87),
-        borderColor: rgb(0.82, 0.85, 0.72),
-        borderWidth: 0.6,
-      });
-      page.drawText('报销总金额', { x: left + 14, y: y - 22, size: 10, font });
-      page.drawText(`¥${statistics.totalAmount}`, {
-        x: left + 14,
-        y: y - 45,
-        size: 19,
-        font,
-        color: rgb(0.24, 0.34, 0.11),
-      });
-      page.drawText(`${statistics.totalCount} 份票据`, {
-        x: A4_WIDTH_PT - left - 90,
-        y: y - 34,
-        size: 10,
-        font,
-      });
-      y -= 76;
+  page.drawRectangle({
+    x: left,
+    y: y - 54,
+    width: right - left,
+    height: 54,
+    color: rgb(0.94, 0.96, 0.87),
+    borderColor: rgb(0.82, 0.85, 0.72),
+    borderWidth: 0.6,
+  });
+  page.drawText('报销总金额', { x: left + 14, y: y - 22, size: 10, font });
+  page.drawText(`¥${statistics.totalAmount}`, {
+    x: left + 14,
+    y: y - 45,
+    size: 19,
+    font,
+    color: rgb(0.24, 0.34, 0.11),
+  });
+  page.drawText(`${statistics.totalCount} 份票据`, {
+    x: right - 90,
+    y: y - 34,
+    size: 10,
+    font,
+  });
+  y -= 76;
 
-      page.drawText('分类统计', { x: left, y, size: 13, font });
-      y -= 19;
-      for (const statistic of statistics.byCategory.filter((entry) => entry.count > 0)) {
-        page.drawText(`${categoryLabels[statistic.category]}  ${statistic.count} 份`, {
-          x: left + 5,
-          y,
-          size: 9,
-          font,
-        });
-        const amount = `¥${statistic.amount}`;
-        page.drawText(amount, {
-          x: A4_WIDTH_PT - left - font.widthOfTextAtSize(amount, 9),
-          y,
-          size: 9,
-          font,
-        });
-        page.drawLine({
-          start: { x: left, y: y - 6 },
-          end: { x: A4_WIDTH_PT - left, y: y - 6 },
-          thickness: 0.35,
-          color: rgb(0.85, 0.86, 0.82),
-        });
-        y -= 20;
-      }
-      y -= 10;
-    }
+  page.drawText('分类统计', { x: left, y, size: 13, font });
+  y -= 19;
+  for (const statistic of statistics.byCategory.filter((entry) => entry.count > 0)) {
+    if (y < minRowY) nextPage('分类统计（续）');
+    const amount = `¥${statistic.amount}`;
+    const amountX = right - font.widthOfTextAtSize(amount, 9);
+    const label = `${getInvoiceCategoryLabel(statistic.category)}  ${statistic.count} 份`;
+    page.drawText(truncate(font, label, 9, amountX - left - 15), {
+      x: left + 5,
+      y,
+      size: 9,
+      font,
+    });
+    page.drawText(amount, { x: amountX, y, size: 9, font });
+    page.drawLine({
+      start: { x: left, y: y - 6 },
+      end: { x: right, y: y - 6 },
+      thickness: 0.35,
+      color: rgb(0.85, 0.86, 0.82),
+    });
+    y -= 20;
+  }
+  y -= 10;
 
+  const detailHeaderHeight = 44;
+  const drawDetailHeader = () => {
     page.drawText('逐票明细', { x: left, y, size: 13, font });
     y -= 20;
     page.drawText('序号', { x: left, y, size: 8, font });
@@ -170,31 +172,39 @@ function drawSummaryPages(
     y -= 8;
     page.drawLine({
       start: { x: left, y },
-      end: { x: A4_WIDTH_PT - left, y },
+      end: { x: right, y },
       thickness: 0.7,
       color: rgb(0.35, 0.38, 0.33),
     });
     y -= 16;
+  };
 
-    for (const item of group) {
-      page.drawText(String(item.order + 1), { x: left, y, size: 8, font });
-      const fileLabel =
-        item.pageCount > 1
-          ? `${item.fileName} · ${item.pageIndex + 1}/${item.pageCount}`
-          : item.fileName;
-      page.drawText(truncate(font, fileLabel, 8, 315), { x: left + 38, y, size: 8, font });
-      page.drawText(categoryLabels[item.category], { x: 405, y, size: 8, font });
-      const amount = `¥${item.amount ?? '0.00'}`;
-      page.drawText(amount, {
-        x: A4_WIDTH_PT - left - font.widthOfTextAtSize(amount, 8),
-        y,
-        size: 8,
-        font,
-      });
-      y -= 22;
+  if (y - detailHeaderHeight < minRowY) nextPage('报销明细（续）');
+  drawDetailHeader();
+  for (const item of items) {
+    if (y < minRowY) {
+      nextPage('报销明细（续）');
+      drawDetailHeader();
     }
-    drawFooter(page, font, '汇总', groupIndex + 1);
-  });
+    page.drawText(String(item.order + 1), { x: left, y, size: 8, font });
+    const fileLabel =
+      item.pageCount > 1
+        ? `${item.fileName} · ${item.pageIndex + 1}/${item.pageCount}`
+        : item.fileName;
+    page.drawText(truncate(font, fileLabel, 8, 315), { x: left + 38, y, size: 8, font });
+    const amount = `¥${item.amount ?? '0.00'}`;
+    const amountX = right - font.widthOfTextAtSize(amount, 8);
+    const label = truncate(
+      font,
+      getInvoiceCategoryLabel(item.category),
+      8,
+      Math.min(73, amountX - 413),
+    );
+    page.drawText(label, { x: 405, y, size: 8, font });
+    page.drawText(amount, { x: amountX, y, size: 8, font });
+    y -= 22;
+  }
+  drawFooter(page, font, '汇总', pageNumber);
 }
 
 function cellsForPage(mode: LayoutMode, marginPt: number): Cell[] {

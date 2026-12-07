@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { ImportPdfResult, InvoiceCategory, RegisteredPdfDescriptor } from '../shared/types';
+import type {
+  BuiltInInvoiceCategory,
+  ImportPdfResult,
+  RegisteredPdfDescriptor,
+} from '../shared/types';
 
 interface RegisteredPdf extends RegisteredPdfDescriptor {
   path: string;
@@ -11,7 +15,7 @@ export function isPdfPath(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === '.pdf';
 }
 
-function inferCategoryHint(filePath: string): InvoiceCategory | null {
+function inferCategoryHint(filePath: string): BuiltInInvoiceCategory | null {
   const normalized = filePath.normalize('NFKC').toLowerCase();
   if (normalized.includes('火车票') || normalized.includes('铁路')) return 'rail';
   if (normalized.includes('机票') || normalized.includes('行程单')) return 'flight';

@@ -2,8 +2,8 @@ import Decimal from 'decimal.js';
 import { normalizeMoney } from './finance';
 import type {
   AnalysisIssue,
+  BuiltInInvoiceCategory,
   FieldSource,
-  InvoiceCategory,
   InvoiceStatus,
   LayoutMode,
   ReviewState,
@@ -11,11 +11,11 @@ import type {
 
 export interface TextAnalysisInput {
   text: string;
-  categoryHint: InvoiceCategory | null;
+  categoryHint: BuiltInInvoiceCategory | null;
 }
 
 export interface TextAnalysisOutput {
-  category: InvoiceCategory;
+  category: BuiltInInvoiceCategory;
   amount: string | null;
   layoutMode: LayoutMode;
   status: InvoiceStatus;
@@ -45,6 +45,7 @@ const CHINESE_DIGITS: Record<string, number> = {
 export function normalizeExtractedText(text: string): string {
   return text
     .normalize('NFKC')
+    .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/ *\n */g, '\n')
@@ -105,7 +106,7 @@ function firstMoneyMatch(text: string, pattern: RegExp): string | null {
 function extractVatAmount(text: string): { amount: string | null; mismatch: boolean } {
   const amount = firstMoneyMatch(
     text,
-    /价税合计[\s\S]{0,180}?(?:小写)[）)\s:：]*[¥￥]?\s*(\d(?:[\s,]*\d)*(?:\s*\.\s*\d(?:\s*\d)?)?)/,
+    /价税合计[\s\S]{0,180}?小写[）)\s:：]*[¥￥]?\s*(\d(?:[ ,]*\d)*(?: *\. *\d(?: *\d)?)?)(?! *[\d,./-])/,
   );
   const upperText = text.match(/价税合计[^\n]{0,30}大写[）)]?\s*([^（(\n]{2,40})/)?.[1];
   const upperAmount = upperText ? parseChineseUpperMoney(upperText) : null;
@@ -113,10 +114,22 @@ function extractVatAmount(text: string): { amount: string | null; mismatch: bool
 }
 
 function extractFlightAmount(text: string): string | null {
-  const ticketSection = text.split(/电子客票号码|保险费/)[0];
-  const amounts = [...ticketSection.matchAll(/CNY\s*(\d[\d,]*(?:\.\d{1,2})?)/gi)];
-  if (amounts.length === 0) return null;
-  return normalizeMoney(amounts.at(-1)![1].replace(/,/g, ''));
+  const lines = text.split('电子客票号码', 1)[0].split(/\n+/);
+  const totals = new Set<string>();
+  for (const [index, line] of lines.entries()) {
+    const afterLabel = line.match(/合计 *:? *(.*)$/)?.[1];
+    if (afterLabel === undefined) continue;
+
+    // A total column heading can be followed by a separate row of currency amounts.
+    const amount = afterLabel
+      ? firstMoneyMatch(afterLabel, /^CNY *(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?![\d,./-]| *CNY)/i)
+      : firstMoneyMatch(
+          lines[index + 1] ?? '',
+          /^(?:CNY *\d+(?:,\d{3})*(?:\.\d{1,2})? +)*CNY *(\d+(?:,\d{3})*(?:\.\d{1,2})?)$/i,
+        );
+    if (amount !== null) totals.add(amount);
+  }
+  return totals.size === 1 ? [...totals][0] : null;
 }
 
 function extractLastDecimalAmount(text: string): string | null {
@@ -126,13 +139,13 @@ function extractLastDecimalAmount(text: string): string | null {
 
 function detectCategory(
   text: string,
-  hint: InvoiceCategory | null,
-): { category: InvoiceCategory; source: FieldSource; strong: boolean } {
-  if (/铁路电子客票|退票费\s*[:：]|票价\s*[:：]/.test(text)) {
-    return { category: 'rail', source: 'automatic', strong: true };
-  }
+  hint: BuiltInInvoiceCategory | null,
+): { category: BuiltInInvoiceCategory; source: FieldSource; strong: boolean } {
   if (/航空运输电子客票行程单/.test(text)) {
     return { category: 'flight', source: 'automatic', strong: true };
+  }
+  if (/铁路电子客票|退票费\s*[:：]|票价\s*[:：]/.test(text)) {
+    return { category: 'rail', source: 'automatic', strong: true };
   }
   if (/住宿服务|住宿费|酒店服务|宾馆/.test(text)) {
     return { category: 'lodging', source: 'automatic', strong: true };

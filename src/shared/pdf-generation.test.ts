@@ -82,6 +82,57 @@ describe('PDF generation', () => {
     }
   }, 30_000);
 
+  it('paginates custom categories and keeps their names and subtotals in the bundle', async () => {
+    const source = await syntheticSource(1);
+    const fontBytes = new Uint8Array(
+      await readFile(path.join(process.cwd(), 'src/assets/NotoSansSC-Regular.ttf')),
+    );
+    const names = Array.from(
+      { length: 34 },
+      (_, index) => `办公用品${String(index).padStart(2, '0')}`,
+    );
+    const items = names.map((name, index): InvoiceItem => ({
+      ...item(index, 'standard_2up'),
+      category: `custom:${name}`,
+      amount: '1.25',
+      pageIndex: 0,
+      pageCount: 1,
+    }));
+    const [bundle, standard] = await generatePdfArtifacts({
+      items,
+      settings: defaultLayoutSettings,
+      sources: [{ fileId: 'file-1', bytes: source }],
+      fontBytes,
+      generatedAt: '2026-09-03T12:30:00.000Z',
+    });
+    const summaryPageCount = bundle.pageCount - standard.pageCount;
+    expect(summaryPageCount).toBeGreaterThan(1);
+
+    const output = await getDocument({ data: bundle.bytes.slice() }).promise;
+    try {
+      const summaryLabels = [];
+      for (let number = 1; number <= summaryPageCount; number += 1) {
+        const { items } = await (await output.getPage(number)).getTextContent();
+        for (const entry of items) {
+          if ('str' in entry && entry.str.includes('办公用品')) {
+            expect(entry.transform[5]).toBeGreaterThan(30);
+            summaryLabels.push(entry.str);
+          }
+        }
+      }
+      for (const name of names) {
+        expect(
+          summaryLabels.some((label) => label.startsWith(name) && label.includes('1 份')),
+        ).toBe(true);
+        expect(summaryLabels).toContain(name);
+      }
+      const { items } = await (await output.getPage(1)).getTextContent();
+      expect(items.some((entry) => 'str' in entry && entry.str.includes('42.50'))).toBe(true);
+    } finally {
+      await output.loadingTask.destroy();
+    }
+  }, 30_000);
+
   it('normalizes multiple cropped Didi pages before placing them in separate cells', async () => {
     const sources = await Promise.all([
       syntheticDidiSource('FIRST-DIDI'),

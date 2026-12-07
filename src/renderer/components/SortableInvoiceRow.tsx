@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
-  categoryLabels,
+  getInvoiceCategoryLabel,
   invoiceCategories,
   type InvoiceItem,
   type Rotation,
 } from '../../shared/types';
 import { normalizeMoney } from '../../shared/finance';
+import { customCategoryNameSchema, maxCustomCategoryNameLength } from '../../shared/schemas';
 import { releaseSourcePdf } from '../services/pdf-source-cache';
 import { useInvoiceStore } from '../store/useInvoiceStore';
 import { PdfThumbnail } from './PdfThumbnail';
@@ -29,10 +30,18 @@ const statusLabels: Record<InvoiceItem['status'], string> = {
   error: '无法处理',
 };
 
+const addCategoryOption = 'add-custom-category';
+
 export function SortableInvoiceRow({ item }: SortableInvoiceRowProps) {
   const [amountDraft, setAmountDraft] = useState(item.amount ?? '');
   const [expanded, setExpanded] = useState(false);
+  const [categoryDraft, setCategoryDraft] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
+  const categorySelect = useRef<HTMLSelectElement>(null);
+  const customCategories = useInvoiceStore((state) => state.customCategories);
   const updateCategory = useInvoiceStore((state) => state.updateCategory);
+  const addCustomCategory = useInvoiceStore((state) => state.addCustomCategory);
   const updateAmount = useInvoiceStore((state) => state.updateAmount);
   const updateLayoutMode = useInvoiceStore((state) => state.updateLayoutMode);
   const updateTransform = useInvoiceStore((state) => state.updateTransform);
@@ -45,6 +54,32 @@ export function SortableInvoiceRow({ item }: SortableInvoiceRowProps) {
   });
 
   useEffect(() => setAmountDraft(item.amount ?? ''), [item.amount]);
+
+  const closeCategoryEditor = () => {
+    setCategoryDraft(null);
+    setCategoryError(null);
+    window.requestAnimationFrame(() => categorySelect.current?.focus());
+  };
+
+  const saveCategory = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSavingCategory) return;
+    const result = customCategoryNameSchema.safeParse(categoryDraft);
+    if (!result.success) {
+      setCategoryError(result.error.issues[0].message);
+      return;
+    }
+    setIsSavingCategory(true);
+    setCategoryError(null);
+    try {
+      await addCustomCategory(item.id, result.data);
+      closeCategoryEditor();
+    } catch {
+      setCategoryError('无法保存自定义分类，请重试');
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
 
   const commitAmount = (): boolean => {
     if (amountDraft.trim() === '') {
@@ -117,18 +152,37 @@ export function SortableInvoiceRow({ item }: SortableInvoiceRowProps) {
         <label className="field-cell">
           <span>分类</span>
           <select
+            ref={categorySelect}
             aria-label={`${item.fileName} 分类`}
+            title={getInvoiceCategoryLabel(item.category)}
             value={item.category}
-            disabled={!editable}
-            onChange={(event) =>
-              updateCategory(item.id, event.target.value as InvoiceItem['category'])
-            }
+            disabled={!editable || isSavingCategory}
+            onChange={(event) => {
+              const category = event.target.value;
+              if (category === addCategoryOption) {
+                setCategoryDraft('');
+                setCategoryError(null);
+                return;
+              }
+              if (categoryDraft !== null) closeCategoryEditor();
+              updateCategory(item.id, category as InvoiceItem['category']);
+            }}
           >
             {invoiceCategories.map((category) => (
               <option key={category} value={category}>
-                {categoryLabels[category]}
+                {getInvoiceCategoryLabel(category)}
               </option>
             ))}
+            {customCategories.length > 0 && (
+              <optgroup label="自定义分类">
+                {customCategories.map((category) => (
+                  <option key={category} value={category}>
+                    {getInvoiceCategoryLabel(category)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <option value={addCategoryOption}>新增自定义分类…</option>
           </select>
         </label>
 
@@ -184,6 +238,42 @@ export function SortableInvoiceRow({ item }: SortableInvoiceRowProps) {
           ×
         </button>
       </div>
+
+      {categoryDraft !== null && (
+        <form
+          className="category-editor"
+          aria-busy={isSavingCategory}
+          onSubmit={(event) => void saveCategory(event)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !isSavingCategory) {
+              event.stopPropagation();
+              closeCategoryEditor();
+            }
+          }}
+        >
+          <label>
+            自定义分类名称
+            <input
+              autoFocus
+              value={categoryDraft}
+              maxLength={maxCustomCategoryNameLength}
+              disabled={isSavingCategory}
+              aria-invalid={Boolean(categoryError)}
+              onChange={(event) => {
+                setCategoryDraft(event.target.value);
+                setCategoryError(null);
+              }}
+            />
+          </label>
+          <button type="submit" disabled={isSavingCategory}>
+            {isSavingCategory ? '保存中…' : '添加分类'}
+          </button>
+          <button type="button" onClick={closeCategoryEditor} disabled={isSavingCategory}>
+            取消
+          </button>
+          {categoryError && <p role="alert">{categoryError}</p>}
+        </form>
+      )}
 
       {(item.issues.length > 0 || item.reviewState === 'review_required') && (
         <div className="review-bar">
